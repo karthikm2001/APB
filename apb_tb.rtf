@@ -1,0 +1,461 @@
+`include "uvm_macros.svh"
+import uvm_pkg::*;
+
+`include "interface.sv"
+`include "seq_item.sv"
+`include "sequence.sv"
+`include "sequencer.sv"
+`include "driver.sv"
+`include "monitor.sv"
+`include "agent.sv"
+`include "scoreboard.sv"
+`include "subscriber.sv"
+`include "environment.sv"
+`include "test.sv"
+
+module tb;
+  
+  apb_if vif();
+  
+  apb_ram dut(vif.presetn, vif.pclk, vif.psel, vif.penable, vif.pwrite, vif.paddr, vif.pwdata, vif.prdata, vif.pready, vif.pslverr);
+  
+  initial begin
+    vif.pclk=0;
+  end
+    
+    always #5 vif.pclk=~vif.pclk;
+  
+  initial begin
+    uvm_config_db #(virtual apb_if)::set(null,"*","vif",vif);
+    run_test("test");
+  end
+  
+  initial begin
+    $dumpfile("dump.vcd");
+    $dumpvars();
+  end
+endmodule
+
+
+/////////////////////////////////////
+
+
+interface apb_if;
+  
+  logic presetn;
+  logic pclk;
+  logic psel;
+  logic penable;
+  logic pwrite;
+  logic [31:0] paddr, pwdata;
+  logic [31:0] prdata;
+  logic pready, pslverr;
+  
+endinterface
+
+//////////////////////////////
+
+
+class seq_item extends uvm_sequence_item;
+  `uvm_object_utils(seq_item);
+  
+  typedef enum {READ, WRITE, ERROR} op_mode;
+  rand op_mode op;
+  rand bit [31:0] paddr;
+  rand bit [31:0] pwdata;
+  rand bit pwrite;
+  
+  bit psel;
+  bit penable;
+  bit pready;
+  bit pslverr;
+  bit [31:0] prdata;
+  
+  constraint c1 { paddr > 1; paddr < 6; }
+//   constraint c3 { paddr >32;}
+  constraint c2 { pwdata > 1; pwdata < 100; }
+  
+  function new(input string name = "seq_item");
+    super.new(name);
+  endfunction
+  
+endclass
+
+///////////////////////////////
+
+class myseq extends uvm_sequence #(seq_item);
+  `uvm_object_utils(myseq);
+  
+  seq_item item;
+  
+  function new(input string name = "myseq");
+    super.new(name);
+  endfunction
+  
+  virtual task body();
+    repeat(50)
+      begin
+        item = seq_item::type_id::create("item");
+        start_item(item);
+        
+        /*if(item.op == 0 || item.op == 1) begin
+          item.c1.constraint_mode(1);
+          item.c3.constraint_mode(0);
+        end else if(item.op == 2) begin
+          item.c1.constraint_mode(0);
+          item.c3.constraint_mode(1);
+        end*/
+        
+        item.randomize();
+        $display("-------------------------------------------------------");
+        `uvm_info("SEQ",$sformatf("pwrite:%0d  |  paddr:%0d  |  pwdata:%0d  |  prdata:%0d  |  psel:%0d  |  penable:%0d  | pready:%0d  |  pslverr:%0d",item.pwrite,item.paddr,item.pwdata,item.prdata,item.psel,item.penable,item.pready,item.pslverr),UVM_NONE);
+        finish_item(item);
+      end
+  endtask
+  
+endclass
+
+////////////////////////////////////////
+
+class myseqr extends uvm_sequencer#(seq_item);
+
+  `uvm_sequencer_utils(myseqr)
+     
+  function new (string name, uvm_component parent);
+    super.new(name, parent);
+  endfunction : new
+  
+  function void build_phase(uvm_phase phase);
+    super.build_phase(phase);
+  endfunction
+
+endclass 
+
+////////////////////////////////////////
+
+class driver extends uvm_driver #(seq_item);
+  `uvm_component_utils(driver);
+  
+  seq_item item;
+  virtual apb_if vif;
+  
+  function new(string name = "driver",uvm_component parent);
+    super.new(name,parent);
+  endfunction
+  
+  
+  virtual function void build_phase(uvm_phase phase);
+    super.build_phase(phase);
+    item = seq_item::type_id::create("item");
+    
+    if(!uvm_config_db#(virtual apb_if)::get(this,"","vif",vif))
+      `uvm_error("DRV","unable to access interface");
+  endfunction
+  
+  task drive();
+    vif.presetn<=1'b0;
+    vif.psel <= 0;
+    repeat(2) @(posedge vif.pclk);
+    vif.presetn<=1'b1;
+    $display("reset done");
+    
+    forever begin
+      @(posedge vif.pclk);
+      seq_item_port.get_next_item(item);
+      @(posedge vif.pclk);
+      
+      case(item.op)
+        0: drive_read();
+        1: drive_write();
+        2: drive_error();
+      endcase
+      
+      `uvm_info("DRV",$sformatf("pwrite:%0d  |  paddr:%0d  |  pwdata:%0d  |  prdata:%0d  |  psel:%0d  |  penable:%0d  | pready:%0d  |  pslverr:%0d", item.pwrite, item.paddr, item.pwdata, item.prdata, item.psel, item.penable, item.pready, item.pslverr), UVM_NONE);
+      @(posedge vif.pclk);
+      seq_item_port.item_done();
+
+    end
+    
+  endtask
+  
+  virtual task drive_read();
+    vif.paddr <= item.paddr;
+    vif.pwrite <= 0;
+    vif.psel <= 1;
+    vif.penable <= 0;
+     @(posedge vif.pclk);
+    vif.penable <= 1;
+  endtask
+  
+  virtual task drive_write();
+    vif.paddr <= item.paddr;
+    vif.pwrite <= 1;
+    vif.pwdata <= item.pwdata;
+    vif.psel <= 1;
+    vif.penable <= 0;
+    @(posedge vif.pclk);
+    vif.penable <= 1;
+  endtask
+  
+  virtual task drive_error();
+    vif.paddr <= 33;
+    vif.pwrite <= item.pwrite;
+    vif.pwdata <= item.pwdata;
+    vif.psel <= 1;
+    vif.penable <= 0;
+    @(posedge vif.pclk);
+    vif.penable <=1;
+  endtask
+    
+  
+  virtual task run_phase(uvm_phase phase);
+        drive();
+  endtask
+  
+endclass
+       /////////////////////////////////////////
+
+
+class monitor extends uvm_monitor;
+  `uvm_component_utils(monitor);
+  
+  seq_item item;
+  virtual apb_if vif;
+  event ms;
+  
+  uvm_analysis_port #(seq_item) send;
+  
+  function new(string name = "monitor", uvm_component parent);
+    super.new(name,parent);
+  endfunction
+  
+  virtual function void build_phase(uvm_phase phase);
+    super.build_phase(phase);
+    item=seq_item::type_id::create("item");
+    send=new("send",this);
+    if(!uvm_config_db #(virtual apb_if)::get(this,"","vif",vif))
+      `uvm_error("MON","unable to access interface");
+  endfunction
+  
+  virtual task run_phase(uvm_phase phase);
+    
+    forever begin
+     
+      repeat(4) @(posedge vif.pclk);
+        
+        item.paddr = vif.paddr;
+        item.pwrite = vif.pwrite;
+        item.penable = vif.penable;
+        
+        if(item.pwrite == 0) item.prdata = vif.prdata;
+        else item.pwdata = vif.pwdata;
+        
+        item.psel = vif.psel;
+        item.pready = vif.pready;
+        item.pslverr = vif.pslverr;
+      
+      `uvm_info("MON",$sformatf("pwrite:%0d  |  paddr:%0d  |  pwdata:%0d  |  prdata:%0d  |  psel:%0d  |  penable:%0d  | pready:%0d  |  pslverr:%0d", item.pwrite, item.paddr, item.pwdata, item.prdata, item.psel, item.penable, item.pready, item.pslverr), UVM_NONE);
+      
+      send.write(item);
+     ->ms;
+    end
+    
+  endtask
+  
+endclass
+
+///////////////////////////////////
+
+class scoreboard extends uvm_scoreboard;
+  `uvm_component_utils(scoreboard)
+  uvm_analysis_imp#(seq_item,scoreboard)recv;
+  
+  int count_matched=0;
+  int count_mismatched=0;
+  int count_write=0;
+  int count_read=0;
+  int count_error=0;
+  
+  event ms;
+  function new(string name = "scoreboard", uvm_component parent);
+    super.new(name,parent);
+  endfunction
+  
+  function void build_phase(uvm_phase phase);
+    super.build_phase(phase);
+    recv=new("recv",this);
+  endfunction
+  
+  bit [31:0] pwdata_ref[32];
+  bit [31:0] prdata_ref;
+  
+  virtual function void write(seq_item item);
+    
+    if(item.pwrite) begin //write
+      count_write++; //count total write transactions
+      pwdata_ref[item.paddr] = item.pwdata;
+      `uvm_info("SCO",$sformatf("DATA STORED AT ADDR:%0d -> DATA:%0d",item.paddr,item.pwdata),UVM_NONE)
+    end else if(!item.pwrite) begin //read
+      count_read++; //count total read transactions
+      prdata_ref = pwdata_ref[item.paddr];
+      if(prdata_ref == item.prdata) begin
+        count_matched++; //count matched data
+        `uvm_info("SCO",$sformatf("DATA MATCHED -> prdata_ref:%0d",prdata_ref),UVM_NONE)
+        end else begin 
+          count_mismatched++; //count wrong data
+          `uvm_info("SCO","DATA MISMATCHED ---XXXXXXXXXX---",UVM_NONE)
+        end
+    end
+    else if (item.pslverr == 1'b1) begin
+      count_error++; //count errors
+      `uvm_error("SCO","SLAVE ERROR");
+    end
+  endfunction
+  
+  virtual function void report_phase(uvm_phase phase);
+    `uvm_info("SCO",$sformatf("total write transactions = %0d",count_write),UVM_NONE)
+    `uvm_info("SCO",$sformatf("total read transactions = %0d",count_read),UVM_NONE)
+    `uvm_info("SCO",$sformatf("passed transactions = %0d",count_matched),UVM_NONE)
+    `uvm_info("SCO",$sformatf("failed transactions = %0d",count_mismatched),UVM_NONE)
+    `uvm_info("SCO",$sformatf("error transactions = %0d",count_error),UVM_NONE)
+  endfunction
+  
+endclass
+
+///////////////////////////////
+
+
+class agent extends uvm_agent;
+  `uvm_component_utils(agent)
+  
+  function new(string name = "agent", uvm_component parent);
+    super.new(name,parent);
+  endfunction
+  
+  myseqr seqr;
+  driver drv;
+  monitor mon;
+  
+  virtual function void build_phase(uvm_phase phase);
+  super.build_phase(phase);
+    mon = monitor::type_id::create("mon",this);
+    drv = driver::type_id::create("drv",this);
+    seqr = myseqr::type_id::create("seqr",this);
+  endfunction
+  
+  virtual function void connect_phase(uvm_phase phase);
+    super.connect_phase(phase);
+    drv.seq_item_port.connect(seqr.seq_item_export);
+  endfunction
+  
+endclass
+
+///////////////////////////
+
+class envi extends uvm_env;
+  `uvm_component_utils(envi)
+  
+  function new (string name = "envi", uvm_component parent);
+    super.new(name,parent);
+  endfunction
+  
+//   event ms;
+  
+  scoreboard sco;
+  agent agt;
+  subscriber sub;
+  
+  virtual function void build_phase(uvm_phase phase);
+  super.build_phase(phase);
+    sco = scoreboard::type_id::create("sco",this);
+    agt = agent::type_id::create("agt",this);
+    sub = subscriber::type_id::create("sub",this);
+  endfunction
+  
+  virtual function void connect_phase(uvm_phase phase);
+    super.connect_phase(phase);
+    agt.mon.send.connect(sco.recv);
+    agt.mon.send.connect(sub.analysis_export);
+  endfunction
+  
+endclass
+
+///////////////////////////////////////////
+
+
+class test extends uvm_test;
+  `uvm_component_utils(test)
+  
+  function new(input string name = "test", uvm_component parent=null);
+    super.new(name,parent);
+  endfunction
+  
+  myseq seq;
+  envi env;
+  
+  virtual function void build_phase(uvm_phase phase);
+  super.build_phase(phase);
+    env = envi::type_id::create("env",this);
+    seq = myseq::type_id::create("seq",this);
+  endfunction
+  
+  virtual task run_phase(uvm_phase phase);
+  phase.raise_objection(this);
+    seq.start(env.agt.seqr);
+  #10;  
+  phase.drop_objection(this);
+  endtask
+  
+  function void end_of_elaboration_phase(uvm_phase phase);
+    super.end_of_elaboration_phase(phase);
+    //`uvm_info("INFO",this.sprint(), UVM_LOW); 
+    uvm_top.print_topology();
+  endfunction
+endclass
+
+//////////////////////////////////////
+
+ class subscriber extends uvm_subscriber #(seq_item);
+  `uvm_component_utils(subscriber)
+  
+  uvm_analysis_imp#(seq_item,subscriber)recv;
+
+  
+  bit [31:0] paddr;
+  bit pwrite;
+  
+  covergroup cov;
+    
+    option.per_instance = 1;
+    
+    A: coverpoint paddr {
+      bins a[32] = {[0:32]};
+    }
+    B: coverpoint pwrite;
+    
+  endgroup
+  
+   
+   
+  function new (string name, uvm_component parent);
+    super.new(name,parent);
+    cov=new();
+    recv=new("recv",this);
+  endfunction
+  
+   function void write(seq_item t);
+    paddr=t.paddr;
+    pwrite=t.pwrite;
+    cov.sample();
+  endfunction
+  
+endclass
+
+/////////////////////////////////////
+
+vsim +access+r;
+run -all;
+acdb save;
+acdb report -db  fcover.acdb -txt -o cov.txt -verbose  
+exec cat cov.txt;
+exit
